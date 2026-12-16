@@ -56,13 +56,13 @@ With `design.catalog = "altamira"` wellpump tries real equipment instead of curv
 
 | Catalog | What | Used for |
 |---|---|---|
-| Altamira KOR (4" to 10") | 249 submersible pumps, KOR07 to KOR70: HP, maximum BHP, head at both ends of the operating range and at best efficiency | candidate pumps: every model whose range covers the flow and whose curve reaches the TDH, smallest motor first, that fits the casing |
+| Altamira KOR (4" to 10") | 249 submersible pumps, KOR07 to KOR70: HP, maximum BHP, operating range, full head curve and shut-off, efficiency curve of each series | candidate pumps: every model whose range covers the flow and whose curve reaches the TDH, smallest motor first, that fits the casing |
 | Altamira TRUST | three-phase submersible motors 4" (0.5–7.5 HP) and 6" (7.5–50 HP), 230 / 460 V: current, current at service factor, service factor | motor of each pump: service factor in the load check, its own minimum cooling velocity (0.08 m/s 4", 0.16 m/s 6") and whether it fits the casing |
 | Altamira COLUMNA | uPVC drop pipe, series 150 m and 250 m | `column.diameter_mm = "auto"`: lightest series that holds the shut-off head, smallest size at ≤ 1.5 m/s |
 | Altamira F-DRIVE SOLAR | solar pump drives 12–198 A | `solar.drive.model = "auto"`: output current ≥ motor current at service factor × 1.05; full speed needs string Vmp ≥ 1.37 × motor voltage (315 V DC for 230 V, 630 V DC for 460 V); Voc below the DC input maximum |
 | Connera BFC | 630 W and 645 W bifacial modules | `solar.module.model = "CONNERA-630BFC"`: STC values and temperature coefficients (bifacial gain not counted) |
 
-Each KOR curve is rebuilt as a parabola through the three published points and kept inside the operating range (the datasheet warns against running outside it); a pump that would run past the end of its range is flagged. Pump efficiency at the best point: hydraulic power there over the maximum BHP (a lower bound), or 60 % for the 4" series that publish no BHP. Confirm the final choice on the manufacturer's curves.
+The KOR head curves and the efficiency curve of each series were **digitized from the datasheet charts** (they are vector drawings: every curve was read from the PDF's own path, with the axes calibrated from the printed tick labels) and checked against the tables: median difference 0.9 m, at most 6.2 m. A pump is used only where its curve is drawn, inside the operating range the datasheet asks for; one that would run past the end of its range is flagged. Shaft power uses the series' published efficiency at the operating flow, and in the solar model the efficiency moves along the affinity parabola, η_s(Q) = η₁(Q/s). Confirm the final choice on the manufacturer's curves.
 
 ### Solar pumping without a grid
 
@@ -117,7 +117,6 @@ Irradiation on a tilted plane can come from PVGIS, NASA POWER or a national sola
 ## Roadmap
 
 - Hourly weather years (TMY) instead of a mean day, to size autonomy from real cloudy spells.
-- Read the pumps' full published power curves instead of the three-point rebuild.
 - More PV module and drive catalogs.
 - Hybrid supply: grid or generator backup when the tank runs low.
 - Array tilt and orientation from horizontal irradiation (transposition model).
