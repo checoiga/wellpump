@@ -1,0 +1,75 @@
+# Hypothetical ranch well with no grid connection: solar pumping to a storage
+# tank. Every number here is made up for the example.
+name = "Hypothetical off-grid well to a storage tank"
+
+[well]
+static_level_m = 30
+specific_capacity_lps_per_m = 1.0   # from a pumping test
+pump_setting_m = 50
+casing_diameter_mm = 152.4          # 6"
+motor_diameter_mm = 101.6           # 4"
+
+[column]
+length_m = 50
+diameter_mm = 52.5                  # 2" steel
+material = "galvanized"
+
+[[line]]                            # wellhead to tank
+length_m = 250
+diameter_mm = 54.2                  # 2" PVC
+material = "pvc"
+fittings_k = 6
+
+[discharge]
+kind = "tank"
+elevation_m = 8
+
+[design]
+flow_lpm = 100                      # grid duty, for comparison
+hours_per_day = 8
+
+# Illustrative 4" submersible curves at full speed (flow L/min, head m): not real products.
+[[pumps]]
+name = "4in submersible 2 HP (illustrative)"
+motor_hp = 2
+efficiency = 0.60
+points_lpm_m = [[0, 80], [60, 68], [100, 55], [140, 36], [160, 24]]
+
+[[pumps]]
+name = "4in submersible 3 HP (illustrative)"
+motor_hp = 3
+efficiency = 0.64
+points_lpm_m = [[0, 95], [80, 82], [130, 66], [180, 44], [210, 28]]
+
+[[pumps]]
+name = "4in submersible 5 HP (illustrative)"
+motor_hp = 5
+efficiency = 0.66
+points_lpm_m = [[0, 115], [100, 100], [180, 80], [250, 52], [290, 32]]
+
+[solar]
+  [solar.site]
+  latitude_deg = 25
+  # Monthly mean irradiation on the tilted array, kWh/m²/day (made up, Jan…Dec)
+  daily_irradiation_kwh_m2 = [4.6, 5.4, 6.2, 6.8, 7.0, 6.6, 6.0, 5.9, 5.6, 5.3, 4.8, 4.3]
+  air_temp_c = [18, 20, 24, 28, 31, 33, 32, 31, 30, 27, 22, 18]
+  coldest_morning_c = -2
+
+  [solar.module]                    # generic module datasheet values
+  name = "generic 550 W module"
+  power_w = 550
+  vmp_v = 41.9
+  voc_v = 49.9
+
+  [solar.drive]                     # solar pump drive (VFD with MPPT)
+  mppt_min_v = 150
+  mppt_max_v = 400
+  max_dc_v = 450
+  efficiency = 0.96
+  min_speed = 0.5
+
+  [solar.design]
+  daily_volume_m3 = 50              # needed every day, worst month included
+  autonomy_days = 1
+  use_start_h = 6
+  use_end_h = 22
