@@ -19,4 +19,5 @@ jobs:
       - run: pytest -q
       - run: wellpump well report examples/pumping/well_to_tank.toml
       - run: wellpump well report examples/pumping/well_solar_off_grid.toml
+      - run: wellpump well report examples/pumping/well_solar_catalog.toml
       - run: wellpump solar day examples/pumping/well_solar_off_grid.toml --month 12
