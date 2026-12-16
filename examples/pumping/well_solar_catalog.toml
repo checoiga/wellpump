@@ -1,0 +1,49 @@
+# Hypothetical off-grid ranch well, sized from real catalogs: Altamira KOR pump
+# with TRUST motor, COLUMNA drop pipe, F-DRIVE SOLAR drive and Connera
+# modules (public datasheets). The site, the well and the demand are made up.
+name = "Hypothetical off-grid well, catalog equipment"
+
+[well]
+static_level_m = 35
+specific_capacity_lps_per_m = 0.8
+pump_setting_m = 60
+casing_diameter_mm = 152.4      # 6"
+
+[column]
+length_m = 60
+diameter_mm = "auto"            # Altamira COLUMNA, sized by velocity and head
+
+[[line]]
+length_m = 400
+diameter_mm = 54.2              # 2" PVC
+material = "pvc"
+fittings_k = 8
+
+[discharge]
+kind = "tank"
+elevation_m = 12
+
+[design]
+flow_lpm = 120                  # what the pump should give at full sun
+catalog = "altamira"            # try KOR pumps with TRUST motors
+motor_volts = 230
+
+[solar]
+  [solar.site]
+  latitude_deg = 28
+  daily_irradiation_kwh_m2 = [4.4, 5.3, 6.3, 7.1, 7.4, 7.2, 6.5, 6.3, 5.8, 5.2, 4.6, 4.1]
+  air_temp_c = [15, 18, 22, 26, 30, 33, 33, 32, 30, 26, 20, 16]
+  coldest_morning_c = -5
+
+  [solar.module]
+  model = "CONNERA-630BFC"
+
+  [solar.drive]
+  model = "auto"                # F-DRIVE SOLAR chosen from each motor's current
+  motor_volts = 230
+
+  [solar.design]
+  daily_volume_m3 = 45
+  autonomy_days = 2
+  use_start_h = 6
+  use_end_h = 20
