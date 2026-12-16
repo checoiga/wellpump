@@ -2,7 +2,7 @@
 
 Size the pumping of a water well: on the grid, or with solar panels where there is no grid.
 
-You describe the well (static level, pumping test, pump depth), the pipes and where the water goes (a tank or sprinkler laterals). wellpump builds the system curve, finds where each candidate pump really operates, checks submergence, motor cooling and motor load, and recommends the smallest pump that delivers. Add a `[solar]` section and it also sizes the PV array, the string layout for the solar pump drive and the storage tank, month by month.
+You describe the well (static level, pumping test, pump depth), the pipes and where the water goes (a tank or sprinkler laterals). wellpump builds the system curve, finds where each candidate pump really operates, checks submergence, motor cooling and motor load, and recommends the smallest pump that delivers. Add a `[solar]` section and it also sizes the PV array, the string layout for the solar pump drive and the storage tank, month by month. It can pick real pumps, motors, drop pipe, solar drives and PV modules from public catalogs.
 
 Python 3.11+, standard library only. A local web interface runs in the browser; nothing leaves the computer. All examples use made-up data.
 
@@ -21,6 +21,7 @@ Tests: `python -m pip install ".[dev]"` then `pytest -q`.
 wellpump well report examples/pumping/well_to_tank.toml
 wellpump well report examples/pumping/well_to_sprinklers.toml
 wellpump well report examples/pumping/well_solar_off_grid.toml
+wellpump well report examples/pumping/well_solar_catalog.toml
 wellpump solar day examples/pumping/well_solar_off_grid.toml --month 12
 wellpump well lateral --flow 20 --pressure 3 --count 10 --spacing 12 --diameters 32 40 50 63
 wellpump pump npsh --altitude 1600 --static -3 --loss 0.8 --temp 25 --npshr 4
@@ -48,6 +49,20 @@ For each candidate curve the operating point is where it meets the system curve.
 - the shaft power stays inside the motor's nameplate × service factor.
 
 The report gives the TDH breakdown, pipe velocities, energy per m³ and, with an energy price, the monthly cost.
+
+### Catalogs
+
+With `design.catalog = "altamira"` wellpump tries real equipment instead of curves you type, all from the manufacturers' public datasheets:
+
+| Catalog | What | Used for |
+|---|---|---|
+| Altamira KOR (4" to 10") | 249 submersible pumps, KOR07 to KOR70: HP, maximum BHP, head at both ends of the operating range and at best efficiency | candidate pumps: every model whose range covers the flow and whose curve reaches the TDH, smallest motor first, that fits the casing |
+| Altamira TRUST | three-phase submersible motors 4" (0.5–7.5 HP) and 6" (7.5–50 HP), 230 / 460 V: current, current at service factor, service factor | motor of each pump: service factor in the load check, its own minimum cooling velocity (0.08 m/s 4", 0.16 m/s 6") and whether it fits the casing |
+| Altamira COLUMNA | uPVC drop pipe, series 150 m and 250 m | `column.diameter_mm = "auto"`: lightest series that holds the shut-off head, smallest size at ≤ 1.5 m/s |
+| Altamira F-DRIVE SOLAR | solar pump drives 12–198 A | `solar.drive.model = "auto"`: output current ≥ motor current at service factor × 1.05; full speed needs string Vmp ≥ 1.37 × motor voltage (315 V DC for 230 V, 630 V DC for 460 V); Voc below the DC input maximum |
+| Connera BFC | 630 W and 645 W bifacial modules | `solar.module.model = "CONNERA-630BFC"`: STC values and temperature coefficients (bifacial gain not counted) |
+
+Each KOR curve is rebuilt as a parabola through the three published points and kept inside the operating range (the datasheet warns against running outside it); a pump that would run past the end of its range is flagged. Pump efficiency at the best point: hydraulic power there over the maximum BHP (a lower bound), or 60 % for the 4" series that publish no BHP. Confirm the final choice on the manufacturer's curves.
 
 ### Solar pumping without a grid
 
@@ -102,14 +117,15 @@ Irradiation on a tilted plane can come from PVGIS, NASA POWER or a national sola
 ## Roadmap
 
 - Hourly weather years (TMY) instead of a mean day, to size autonomy from real cloudy spells.
-- Pump catalogs of real 4" and 6" submersibles from public datasheets, with their power curves.
+- Read the pumps' full published power curves instead of the three-point rebuild.
+- More PV module and drive catalogs.
 - Hybrid supply: grid or generator backup when the tank runs low.
 - Array tilt and orientation from horizontal irradiation (transposition model).
 - Cable sizing from the array to the drive and from the drive down the well (voltage drop).
 
 ## Data and privacy
 
-All examples are made up, including the pump curves, which are illustrative and not real products.
+All sites, wells and demands in the examples are made up; the curves in `well_to_tank`, `well_to_sprinklers` and `well_solar_off_grid` are illustrative, not real products. Catalog values come from the manufacturers' public datasheets (the PDFs are not part of this repository); check the current datasheet before buying.
 
 ## License
 
