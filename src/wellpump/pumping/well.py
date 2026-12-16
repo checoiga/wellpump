@@ -113,6 +113,7 @@ class WellSystem:
     service_factor: float = 1.15
     solar: dict | None = None  # [solar] section: size a PV array instead of a grid supply
     motors: dict = field(default_factory=dict)  # pump name → catalog motor (trust.Motor)
+    pump_models: dict = field(default_factory=dict)  # pump name → catalog pump (kor.Model)
     column_pipe: object | None = None  # catalog column (column.ColumnPipe) when chosen here
     motor_volts: int = 230
 
@@ -188,9 +189,12 @@ def check_pump(system: WellSystem, curve: pumps.PumpCurve, efficiency: float, mo
                 warns.append(f"Cooling velocity past the motor {v:.3f} m/s below {v_min} m/s: use a flow sleeve.")
     else:
         warns.append("The pump cannot reach the discharge: no flow.")
-    if system.motors and q >= curve.max_flow * 0.999:
+    if system.pump_models and q >= curve.max_flow * 0.999:
         warns.append("It would run past the end of its operating range: the system needs more head than "
                      "this pump gives there; throttle it or pick another model.")
+    model = system.pump_models.get(curve.name)
+    if model is not None and q > 0:
+        efficiency = max(model.efficiency_at(q), 0.05)  # the series' published efficiency curve
     shaft_kw = hydraulic_kw(q, h) / efficiency if q > 0 else 0.0
     input_kw = shaft_kw / system.motor_efficiency
     limit_kw = motor_hp * 0.7457 * sf
@@ -300,9 +304,11 @@ def _catalog_pumps(system: WellSystem, count: int) -> None:
                          f"{system.well.casing_diameter_mm:.0f} mm casing")
     system.pump_candidates = []
     system.motors = {}
+    system.pump_models = {}
     for m in models:
         curve = m.curve()
         system.pump_candidates.append((curve, m.efficiency, m.hp))
+        system.pump_models[curve.name] = m
         motor = trust.for_pump(m.hp, system.motor_volts, m.diameter_in)
         if motor is not None:
             system.motors[curve.name] = motor

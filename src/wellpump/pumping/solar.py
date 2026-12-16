@@ -30,6 +30,8 @@ month:
    40 % of that power at shut-off, which is how radial pumps behave; at speed s
    it scales as s³·P(Q/s). A pump that barely lifts water therefore still
    draws real power, which is why it starts late in the morning.
+   For catalog pumps the published efficiency curve is used instead,
+   η_s(Q) = η₁(Q/s), never below the shut-off floor of the linear model.
    Electrical power = shaft power / (η_motor · η_drive).
 
 4. **Balance.** At each step the drive picks the speed whose power equals what
@@ -209,8 +211,18 @@ def shaft_kw_full_speed(curve: pumps.PumpCurve, pump_eff: float, q: float) -> fl
 
 def electrical_kw(system, curve: pumps.PumpCurve, pump_eff: float, s: float, drive_eff: float = 1.0) -> float:
     """Power the drive takes from the array with the pump at speed ratio s."""
-    q, _ = operating_point_at_speed(system, curve, s)
-    shaft = s**3 * shaft_kw_full_speed(curve, pump_eff, q / s)
+    q, h = operating_point_at_speed(system, curve, s)
+    model = getattr(system, "pump_models", {}).get(curve.name)
+    if model is not None:
+        # Published efficiency curve, moved along the affinity parabola: η_s(Q) = η₁(Q/s).
+        # Near shut-off it keeps the shaft power at the linear model's floor.
+        eta = model.efficiency_at(q / s)
+        hyd = WATER_DENSITY * G * q / 60000.0 * h / 1000.0
+        floor = s**3 * SHUTOFF_POWER_FRACTION * shaft_kw_full_speed(curve, model.efficiency, RATED_FLOW_FRACTION
+                                                                    * curve.max_flow)
+        shaft = max(hyd / eta if eta > 0.05 else 0.0, floor)
+    else:
+        shaft = s**3 * shaft_kw_full_speed(curve, pump_eff, q / s)
     return shaft / system.motor_efficiency / drive_eff
 
 
