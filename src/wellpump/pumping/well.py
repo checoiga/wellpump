@@ -112,6 +112,9 @@ class WellSystem:
     motor_efficiency: float = 0.82  # submersible motors are typically 0.75–0.85
     service_factor: float = 1.15
     solar: dict | None = None  # [solar] section: size a PV array instead of a grid supply
+    motors: dict = field(default_factory=dict)  # pump name → catalog motor (trust.Motor)
+    column_pipe: object | None = None  # catalog column (column.ColumnPipe) when chosen here
+    motor_volts: int = 230
 
     def tdh_m(self, flow_lpm: float) -> float:
         friction = self.column.loss_m(flow_lpm) + sum(p.loss_m(flow_lpm) for p in self.line)
@@ -168,23 +171,37 @@ def check_pump(system: WellSystem, curve: pumps.PumpCurve, efficiency: float, mo
     q, h = operating_point(system, curve)
     warns: list[str] = []
     w = system.well
+    motor = system.motors.get(curve.name)
+    sf = motor.service_factor if motor else system.service_factor
+    v_min = motor.cooling_velocity_m_s if motor else w.min_cooling_velocity_m_s
     if q > 0:
         submergence = w.pump_setting_m - w.pumping_level_m(q)
         if submergence < w.min_submergence_m:
             warns.append(f"Only {submergence:.1f} m of submergence (want ≥ {w.min_submergence_m:.0f} m): lower the pump.")
-        v = w.cooling_velocity_m_s(q)
-        if v < w.min_cooling_velocity_m_s:
-            warns.append(f"Cooling velocity past the motor {v:.3f} m/s below {w.min_cooling_velocity_m_s} m/s: use a flow sleeve.")
+        od = motor.outer_diameter_mm if motor else w.motor_diameter_mm
+        if od >= w.casing_diameter_mm:
+            warns.append(f"The {od:.0f} mm motor does not fit a {w.casing_diameter_mm:.0f} mm casing.")
+        else:
+            v = Well(w.static_level_m, w.specific_capacity_lps_per_m, w.pump_setting_m, w.casing_diameter_mm,
+                     od).cooling_velocity_m_s(q)
+            if v < v_min:
+                warns.append(f"Cooling velocity past the motor {v:.3f} m/s below {v_min} m/s: use a flow sleeve.")
     else:
         warns.append("The pump cannot reach the discharge: no flow.")
+    if system.motors and q >= curve.max_flow * 0.999:
+        warns.append("It would run past the end of its operating range: the system needs more head than "
+                     "this pump gives there; throttle it or pick another model.")
     shaft_kw = hydraulic_kw(q, h) / efficiency if q > 0 else 0.0
     input_kw = shaft_kw / system.motor_efficiency
-    limit_kw = motor_hp * 0.7457 * system.service_factor
+    limit_kw = motor_hp * 0.7457 * sf
     if shaft_kw > limit_kw:
         warns.append(
             f"Needs {shaft_kw / 0.7457:.1f} HP at the shaft: above the {motor_hp:g} HP motor "
-            f"with service factor {system.service_factor:g}."
+            f"with service factor {sf:g}."
         )
+    if system.column_pipe is not None and curve.pressure(0) * M_PER_BAR > system.column_pipe.series:
+        warns.append(f"Shut-off head {curve.pressure(0) * M_PER_BAR:.0f} m is above the {system.column_pipe.series} m "
+                     "column series.")
     return PumpCheck(curve.name, q, h, motor_hp, shaft_kw, input_kw, q >= 0.98 * system.design_flow_lpm, warns)
 
 
@@ -229,10 +246,15 @@ def from_dict(cfg: dict) -> WellSystem:
     for p in cfg.get("pumps", []):
         curve = pumps.PumpCurve.from_head(p["name"], [tuple(x) for x in p["points_lpm_m"]])
         cands.append((curve, float(p.get("efficiency", 0.55)), float(p["motor_hp"])))
-    return WellSystem(
+    col_cfg = dict(cfg["column"])
+    auto_column = str(col_cfg.get("diameter_mm", "")).lower() == "auto" or col_cfg.get("catalog") == "auto"
+    if auto_column:
+        col_cfg.pop("catalog", None)
+        col_cfg["diameter_mm"] = 50.0  # replaced below
+    system = WellSystem(
         name=cfg.get("name", "well"),
         well=well,
-        column=_pipe(cfg["column"]),
+        column=_pipe(col_cfg),
         line=[_pipe(x) for x in cfg.get("line", [])],
         discharge=discharge,
         design_flow_lpm=float(flow),
@@ -240,7 +262,50 @@ def from_dict(cfg: dict) -> WellSystem:
         energy_cost_per_kwh=cfg["design"].get("energy_cost_per_kwh"),
         pump_candidates=cands,
         solar=cfg.get("solar"),
+        motor_volts=int(cfg["design"].get("motor_volts", 230)),
     )
+    catalog = str(cfg["design"].get("catalog", "")).lower()
+    if auto_column:
+        _set_column(system, 150)
+    if catalog:
+        if catalog not in ("altamira", "kor"):
+            raise ValueError("design.catalog: only 'altamira' (KOR pumps with TRUST motors) is available")
+        _catalog_pumps(system, int(cfg["design"].get("catalog_candidates", 4)))
+        shutoff = max((c.pressure(0) * M_PER_BAR for c, _, _ in system.pump_candidates), default=0.0)
+        if auto_column and shutoff > 150:
+            _set_column(system, 250)
+            _catalog_pumps(system, int(cfg["design"].get("catalog_candidates", 4)))
+    return system
+
+
+def _set_column(system: WellSystem, series: int) -> None:
+    from wellpump.catalogs import column
+
+    head = 150 if series == 150 else 250
+    c = column.select(system.design_flow_lpm, head)
+    system.column_pipe = c
+    system.column = Pipe(system.column.length_m, c.id_mm, "pvc", fittings_k=system.column.fittings_k,
+                         method=system.column.method, hw_c=system.column.hw_c)
+
+
+def _catalog_pumps(system: WellSystem, count: int) -> None:
+    """Altamira KOR pumps that reach the duty point and fit the casing, each with its TRUST motor."""
+    from wellpump.catalogs import kor, trust
+
+    q = system.design_flow_lpm
+    casing_in = system.well.casing_diameter_mm / 25.4
+    models = kor.select(q, system.tdh_m(q), count=count, max_diameter_in=int(casing_in + 0.01))
+    if not models:
+        raise ValueError(f"No KOR pump reaches {q:.0f} L/min at {system.tdh_m(q):.0f} m in a "
+                         f"{system.well.casing_diameter_mm:.0f} mm casing")
+    system.pump_candidates = []
+    system.motors = {}
+    for m in models:
+        curve = m.curve()
+        system.pump_candidates.append((curve, m.efficiency, m.hp))
+        motor = trust.for_pump(m.hp, system.motor_volts, m.diameter_in)
+        if motor is not None:
+            system.motors[curve.name] = motor
 
 
 def solar_result(s: WellSystem):
@@ -249,7 +314,8 @@ def solar_result(s: WellSystem):
         return None
     from wellpump.pumping import solar
 
-    return solar.design_solar(s, *solar.from_dict(s.solar))
+    module, drive, site, design, volts = solar.from_dict(s.solar)
+    return solar.design_solar(s, module, drive, site, design, volts)
 
 
 def render(s: WellSystem) -> str:
@@ -275,6 +341,9 @@ def _render_grid(s: WellSystem) -> str:
     ]
     for k, v in s.breakdown_m(q).items():
         lines.append(f"| {k} | {v:.1f} |")
+    if s.column_pipe is not None:
+        cp = s.column_pipe
+        lines.insert(4, f"Column: Altamira {cp.code} uPVC, {cp.id_mm:.1f} mm inside, holds {cp.series} m of head.\n")
     lines.append(f"| **total dynamic head** | **{tdh:.1f}** |")
     hyd = hydraulic_kw(q, tdh)
     shaft = hyd / 0.70
@@ -304,8 +373,10 @@ def _render_grid(s: WellSystem) -> str:
                   "| Pump | Flow L/min | Head m | Motor | Input kW | Meets flow | Notes |", "|---|---|---|---|---|---|---|"]
         for curve, eff, hp in s.pump_candidates:
             c = check_pump(s, curve, eff, hp)
+            m = s.motors.get(curve.name)
+            motor = f"{c.motor_hp:g} HP" + (f" — {m.name}" if m else "")
             lines.append(
-                f"| {c.name} | {c.flow_lpm:.0f} | {c.tdh_m:.1f} | {c.motor_hp:g} HP | {c.input_kw:.2f} | "
+                f"| {c.name} | {c.flow_lpm:.0f} | {c.tdh_m:.1f} | {motor} | {c.input_kw:.2f} | "
                 f"{'yes' if c.meets_flow else 'no'} | {'; '.join(c.warnings) or 'ok'} |"
             )
         best = recommend(s)

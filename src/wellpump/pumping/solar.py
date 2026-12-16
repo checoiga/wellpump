@@ -323,6 +323,8 @@ class SolarOption:
     months: list[Day]
     full_speed_kw: float
     note: str = ""
+    drive: "Drive | None" = None
+    motor_name: str = ""
 
     @property
     def modules(self) -> int:
@@ -394,19 +396,52 @@ class SolarResult:
     tank_m3: float = 0.0
 
 
-def design_solar(system, module: PVModule, drive: Drive, site: SolarSite, design: SolarDesign) -> SolarResult:
+AUTO = "auto"
+
+
+def auto_drive(system, curve, hp: float, volts: int, template: Drive | None = None) -> tuple[Drive | None, str, str]:
+    """F-DRIVE SOLAR for the pump's TRUST motor: (drive, motor name, note)."""
+    from wellpump.catalogs import fdrive, trust
+
+    motor = system.motors.get(curve.name) or trust.for_pump(hp, volts, 4 if hp <= 7.5 else 6)
+    if motor is None:
+        return None, "", f"no TRUST {volts} V motor of {hp:g} HP"
+    fd = fdrive.select(motor.amps_sf, volts)
+    if fd is None:
+        return None, motor.name, f"no F-DRIVE SOLAR for {motor.amps_sf:g} A"
+    t = template or Drive()
+    d = Drive(name=fd.code, mppt_min_v=fd.full_speed_vmp_v, mppt_max_v=fd.dc_max_v, max_dc_v=fd.dc_max_v,
+              efficiency=t.efficiency, min_speed=t.min_speed)
+    return d, motor.name, ""
+
+
+def design_solar(system, module: PVModule, drive: Drive | None, site: SolarSite, design: SolarDesign,
+                 motor_volts: int = 230) -> SolarResult:
+    """drive None or named "auto": pick an F-DRIVE SOLAR for each candidate pump's motor."""
+    template = drive if drive is not None else Drive()
+    if drive is not None and drive.name == AUTO:
+        drive = None
     if not system.pump_candidates:
-        raise ValueError("Solar sizing needs pump candidates (curves) to try")
-    opts = [size_for_pump(system, c, e, hp, module, drive, site, design) for c, e, hp in system.pump_candidates]
+        raise ValueError("Solar sizing needs pump candidates (curves or design.catalog) to try")
+    opts = []
+    for c, e, hp in system.pump_candidates:
+        d, motor_name, note = (drive, "", "") if drive is not None else auto_drive(system, c, hp, motor_volts, template)
+        if d is None:
+            pump = PumpAtSpeed(system, c, e, Drive())
+            opts.append(SolarOption(c.name, hp, None, None, [], pump.full_kw, note, None, motor_name))
+            continue
+        o = size_for_pump(system, c, e, hp, module, d, site, design)
+        o.drive, o.motor_name = d, motor_name
+        opts.append(o)
     good = [o for o in opts if o.strings is not None]
     best = min(good, key=lambda o: (o.strings.modules, o.motor_hp)) if good else None
-    res = SolarResult(module, drive, site, design, opts, best)
+    res = SolarResult(module, drive or (best.drive if best else template), site, design, opts, best)
     if best:
         res.shift_m3, res.tank_m3 = storage_m3(best.worst, design)
     return res
 
 
-def from_dict(cfg: dict) -> tuple[PVModule, Drive, SolarSite, SolarDesign]:
+def from_dict(cfg: dict) -> tuple[PVModule, Drive, SolarSite, SolarDesign, int]:
     def _list(v, default):
         if v is None:
             return default
@@ -424,10 +459,25 @@ def from_dict(cfg: dict) -> tuple[PVModule, Drive, SolarSite, SolarDesign]:
         coldest_morning_c=float(site_cfg.get("coldest_morning_c", 0.0)),
         hot_cell_c=float(site_cfg.get("hot_cell_c", 70.0)),
     )
-    module = PVModule(**cfg.get("module", {}))
-    drive = Drive(**cfg.get("drive", {}))
+    mod_cfg = dict(cfg.get("module", {}))
+    if mod_cfg.get("model") in ("custom", ""):
+        mod_cfg.pop("model")
+    if "model" in mod_cfg:
+        from wellpump.catalogs import pv_modules
+
+        mod_cfg = {**pv_modules.module_kwargs(mod_cfg.pop("model")), **mod_cfg}
+    module = PVModule(**mod_cfg)
+    drv_cfg = dict(cfg.get("drive", {}))
+    volts = int(drv_cfg.pop("motor_volts", 230))
+    if str(drv_cfg.get("model", "")).lower() == "auto":
+        drv_cfg.pop("model")
+        keep = {k: drv_cfg[k] for k in ("efficiency", "min_speed") if k in drv_cfg}
+        drive = Drive(name=AUTO, **keep)
+    else:
+        drv_cfg.pop("model", None)
+        drive = Drive(**drv_cfg)
     design = SolarDesign(**cfg["design"])
-    return module, drive, site, design
+    return module, drive, site, design, volts
 
 
 def render(r: SolarResult) -> str:
@@ -437,17 +487,19 @@ def render(r: SolarResult) -> str:
         "",
         f"Need {d.daily_volume_m3:g} m³ every day; site at latitude {r.site.latitude_deg:g}°; "
         f"{r.module.name} ({r.module.power_w:g} W); {r.drive.name} "
-        f"(MPPT {r.drive.mppt_min_v:g}–{r.drive.mppt_max_v:g} V, max {r.drive.max_dc_v:g} V DC).",
+        f"(full speed from {r.drive.mppt_min_v:g} V, up to {r.drive.mppt_max_v:g} V, max {r.drive.max_dc_v:g} V DC).",
         "",
-        "| Pump | Motor | Array | Worst month | m³/day there | Note |",
-        "|---|---|---|---|---|---|",
+        "| Pump | Motor | Drive | Array | Worst month | m³/day there | Note |",
+        "|---|---|---|---|---|---|---|",
     ]
     for o in r.options:
         arr = (f"{o.strings.modules} modules ({o.strings.series} × {o.strings.parallel}), "
                f"{o.strings.modules * r.module.power_w / 1000:.1f} kWp") if o.strings else "–"
         wm = o.worst.month if o.worst else "–"
         wv = f"{o.worst.volume_m3:.1f}" if o.worst else "–"
-        lines.append(f"| {o.pump_name} | {o.motor_hp:g} HP | {arr} | {wm} | {wv} | {o.note or 'ok'} |")
+        motor = o.motor_name or f"{o.motor_hp:g} HP"
+        drv = o.drive.name if o.drive else "–"
+        lines.append(f"| {o.pump_name} | {motor} | {drv} | {arr} | {wm} | {wv} | {o.note or 'ok'} |")
     b = r.best
     if not b:
         lines += ["", "**No candidate pump reaches the daily volume** with the arrays tried: "
@@ -457,7 +509,9 @@ def render(r: SolarResult) -> str:
     w = b.worst
     lines += [
         "",
-        f"**Recommended:** {b.pump_name} ({b.motor_hp:g} HP) with {b.strings.modules} modules, "
+        f"**Recommended:** {b.pump_name} ({b.motor_name or f'{b.motor_hp:g} HP'})"
+        + (f" on an {b.drive.name}" if b.drive else "")
+        + f" with {b.strings.modules} modules, "
         f"{b.strings.series} in series × {b.strings.parallel} strings = {kwp:.1f} kWp "
         f"({kwp / b.full_speed_kw:.2f} × the {b.full_speed_kw:.2f} kW the pump draws at full speed).",
         f"- string voltage: Vmp {b.strings.series * r.module.vmp_v:.0f} V at 25 °C, "
