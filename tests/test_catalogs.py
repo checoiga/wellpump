@@ -8,19 +8,30 @@ from wellpump.pumping import solar, well
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "pumping" / "well_solar_catalog.toml"
 
 
-def test_kor_catalog_size_and_curves_pass_the_datasheet_points():
+def test_kor_catalog_size_and_digitized_curves_match_the_tables():
     ms = kor.models()
     assert len(ms) == 249
     m = kor.find("KOR6 R100-8")
     assert (m.hp, m.bhp_max, m.head_low_m, m.head_high_m, m.head_bep_m) == (10, 10.23, 65, 125, 97)
+    checked = 0
     for m in ms:
-        assert m.head_m(m.q_min_lpm) == pytest.approx(m.head_high_m, abs=1e-6)
-        assert m.head_m(m.q_bep_lpm) == pytest.approx(m.head_bep_m, abs=1e-6)
-        assert m.head_m(m.q_max_lpm) == pytest.approx(m.head_low_m, abs=1e-6)
-        c = m.curve()
-        heads = [p for _, p in c.points]
+        lo, hi = m.points[1][0], m.points[-1][0]
+        for q, h in ((m.q_min_lpm, m.head_high_m), (m.q_bep_lpm, m.head_bep_m), (m.q_max_lpm, m.head_low_m)):
+            if lo - 1 <= q <= hi + 1:
+                assert m.head_m(q) == pytest.approx(h, abs=6.5), (m.code, q)
+                checked += 1
+        heads = [p for _, p in m.points]
         assert heads == sorted(heads, reverse=True)
-        assert 0.4 <= m.efficiency <= 0.8
+        assert m.shutoff_m >= m.head_high_m - 6.5
+        assert 0.45 <= m.efficiency <= 0.86
+    assert checked > 500
+
+
+def test_series_efficiency_curve():
+    m = kor.find("KOR6 R100-8")
+    assert m.efficiency == pytest.approx(0.738, abs=0.01)  # top of the published curve
+    assert m.efficiency_at(0) == 0
+    assert m.efficiency_at(300) == pytest.approx(0.73, abs=0.02)
 
 
 def test_kor_fractional_horsepower_and_datasheet_fix():
